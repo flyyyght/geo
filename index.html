@@ -1,49 +1,183 @@
-<!doctype html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>A50 geo</title>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A50 geo</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<style>html,body,#map{height:100%;margin:0}
-#p{position:fixed;z-index:1000;top:10px;left:50px;right:10px;max-width:360px;background:#fff;color:#000;padding:10px;border-radius:8px;font:16px sans-serif}
-input,button{font:inherit;padding:4px}</style>
+<style>
+html,body,#map{height:100%;margin:0}
+#p{
+position:fixed;z-index:1000;top:10px;left:50px;right:10px;
+max-width:360px;background:#fff;color:#000;padding:10px;
+border-radius:8px;font:16px sans-serif
+}
+input,button{font:inherit;padding:4px}
+</style>
+</head>
+<body>
+
 <div id="map"></div>
-<div id="p"><form id="f"><input id="pw" type="password" placeholder="Пароль"> <button>Показать</button></form><div id="s"></div></div>
+
+<div id="p">
+<form id="f">
+<input id="pw" type="password" placeholder="Пароль" required>
+<button>Показать</button>
+</form>
+<div id="s"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
-const id = location.hash.slice(1), $ = i => document.getElementById(i);
-const map = L.map('map').setView([55, 45], 4);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; OpenStreetMap'}).addTo(map);
-let mark = null, password = '', timer = null;
-const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
-async function decrypt(o) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey({name: 'PBKDF2', salt: bytes(o.salt), iterations: 310000, hash: 'SHA-256'},
-    base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
-  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(o.iv)}, key, bytes(o.ct))));
+const id = location.hash.slice(1);
+const $ = i => document.getElementById(i);
+
+const map = L.map('map').setView([55,45],4);
+
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+maxZoom:19,
+attribution:'&copy; OpenStreetMap'
+}).addTo(map);
+
+let mark = null;
+let password = '';
+let timer = null;
+let busy = false;
+
+const bytes = t =>
+Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+
+async function decrypt(o){
+const base = await crypto.subtle.importKey(
+'raw',
+new TextEncoder().encode(password),
+'PBKDF2',
+false,
+['deriveKey']
+);
+
+const key = await crypto.subtle.deriveKey({
+name:'PBKDF2',
+salt:bytes(o.salt),
+iterations:310000,
+hash:'SHA-256'
+},base,{
+name:'AES-GCM',
+length:256
+},false,['decrypt']);
+
+return JSON.parse(new TextDecoder().decode(
+await crypto.subtle.decrypt({
+name:'AES-GCM',
+iv:bytes(o.iv)
+},key,bytes(o.ct))
+));
 }
-function hide() { if (mark) { map.removeLayer(mark); mark = null; map.setView([55, 45], 4); } }
-async function tick() {
-  let o;
-  try {
-    const r = await fetch('https://api.github.com/gists/' + id, {cache: 'no-store'});
-    if (!r.ok) throw new Error(r.status);
-    o = JSON.parse((await r.json()).files['geo.json'].content);
-  } catch (e) { hide(); $('s').textContent = 'Нет данных (' + e.message + ')'; return; }
-  if (!o.ct) { $('s').textContent = 'Телефон ещё ничего не отправил'; return; }
-  let d;
-  try { d = await decrypt(o); } catch (e) { hide(); $('s').textContent = 'Неверный пароль'; return; }
-  const age = Date.now() / 1000 - d.time;
-  if (!d.on) { hide(); $('s').textContent = 'Гео выключено'; }
-  else if (age > 360) { hide(); $('s').textContent = 'Телефон давно не выходил на связь'; }
-  else if (d.lat === undefined) { hide(); $('s').textContent = 'Место неизвестно'; }
-  else {
-    const p = [d.lat, d.lon];
-    if (!mark) { mark = L.circleMarker(p, {radius: 10, color: '#fff', fillColor: '#3d7bfd', fillOpacity: 1}).addTo(map); map.setView(p, 17); }
-    else mark.setLatLng(p);
-    $('s').textContent = 'Телефон: ' + d.name;
-  }
+
+function hide(){
+if(mark){
+map.removeLayer(mark);
+mark=null;
+map.setView([55,45],4);
 }
-$('f').onsubmit = e => {
-  e.preventDefault();
-  if (!id) { $('s').textContent = 'В адресе после # нужен Gist id'; return; }
-  password = $('pw').value; clearInterval(timer); tick(); timer = setInterval(tick, 120000);
+}
+
+async function tick(){
+if(busy)return;
+busy=true;
+
+try{
+const url =
+'https://gist.githubusercontent.com/raw/'+id+'/geo.json?t='+Date.now();
+
+const r=await fetch(url,{
+cache:'no-store'
+});
+
+if(!r.ok){
+throw new Error('HTTP '+r.status);
+}
+
+const o=await r.json();
+
+if(!o.ct){
+$('s').textContent='Телефон ещё ничего не отправил';
+hide();
+return;
+}
+
+let d;
+
+try{
+d=await decrypt(o);
+}catch(e){
+hide();
+$('s').textContent='Неверный пароль или повреждены данные';
+return;
+}
+
+const age=Date.now()/1000-d.time;
+
+if(!d.on){
+hide();
+$('s').textContent='Гео выключено';
+}
+else if(age>360){
+hide();
+$('s').textContent='Телефон давно не выходил на связь';
+}
+else if(d.lat===undefined||d.lon===undefined){
+hide();
+$('s').textContent='Место неизвестно';
+}
+else{
+const p=[d.lat,d.lon];
+
+if(!mark){
+mark=L.circleMarker(p,{
+radius:10,
+color:'#fff',
+fillColor:'#3d7bfd',
+fillOpacity:1
+}).addTo(map);
+
+map.setView(p,17);
+}else{
+mark.setLatLng(p);
+}
+
+$('s').textContent=
+'Телефон: '+d.name+
+' | Точность: '+(d.accuracy??'—')+
+' | Обновлено: '+new Date(d.time*1000).toLocaleTimeString();
+}
+
+}catch(e){
+$('s').textContent='Ошибка загрузки: '+e.message;
+}finally{
+busy=false;
+}
+}
+
+$('f').onsubmit=e=>{
+e.preventDefault();
+
+if(!id){
+$('s').textContent='В адресе после # нужен Gist ID';
+return;
+}
+
+password=$('pw').value;
+
+clearInterval(timer);
+tick();
+timer=setInterval(tick,120000);
 };
+
+if(!id){
+$('s').textContent='В адресе после # нужен Gist ID';
+}
 </script>
+
+</body>
+</html>
